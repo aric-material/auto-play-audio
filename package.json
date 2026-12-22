@@ -6,6 +6,6 @@
   "description": "Audio auto play.",
   "license": "MIT",
   "scripts": {
-    "build": "cp -R src dist"
+    "build": "rm -rf dist && cp -R src dist"
   }
 }

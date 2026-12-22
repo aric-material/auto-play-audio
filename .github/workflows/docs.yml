@@ -1,4 +1,4 @@
-name: Deploy docs
+name: Deploy demo
 
 on:
   push:
@@ -12,33 +12,32 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
-          cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      # 纯静态项目，无第三方依赖，不需要 install，直接跑 package.json 的 build
+      - name: Build
+        run: npm run build
 
-      - run: pnpm build
-        env:
-          # 部署到项目页 https://<user>.github.io/<repo>/ 时必须带仓库名前缀
-          DOC_BASE: /react-phone-frame/
-
-      - uses: actions/configure-pages@v5
+      - name: Verify build output
+        run: |
+          set -e
+          test -f dist/index.html
+          test -d dist/assets
+          echo "build ok: $(find dist -type f | wc -l) files"
 
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: doc_build
+          path: dist
 
   deploy:
     needs: build

@@ -4,5 +4,8 @@
   "private": true,
   "type": "module",
   "description": "Audio auto play.",
-  "license": "MIT"
+  "license": "MIT",
+  "scripts": {
+    "build": "cp -R src dist"
+  }
 }

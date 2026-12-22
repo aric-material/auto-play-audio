@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>音频自动播放逻辑 · 三级降级实现</title>
+<style>
+  :root{
+    --bg:#080b11;
+    --bg-soft:#0e131c;
+    --card:rgba(255,255,255,.035);
+    --card-2:rgba(255,255,255,.055);
+    --line:rgba(255,255,255,.09);
+    --txt:#e8edf6;
+    --dim:#8b95a8;
+    --dim-2:#5d6675;
+    --acc:#5eead4;
+    --acc2:#818cf8;
+    --ok:#34d399;
+    --warn:#fbbf24;
+    --bad:#f87171;
+    --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(900px 520px at 12% -8%, rgba(94,234,212,.10), transparent 60%),
+      radial-gradient(760px 460px at 92% 4%, rgba(129,140,248,.13), transparent 62%),
+      var(--bg);
+    color:var(--txt);
+    font-family:"PingFang SC","Noto Sans SC",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    line-height:1.6;
+    -webkit-font-smoothing:antialiased;
+    min-height:100vh;
+  }
+  .wrap{max-width:1120px;margin:0 auto;padding:44px 22px 72px}
+
+  /* ---------- 头部 ---------- */
+  .tag{
+    display:inline-flex;align-items:center;gap:7px;
+    font:600 11px/1 var(--mono);letter-spacing:.14em;text-transform:uppercase;
+    color:var(--acc);
+    background:rgba(94,234,212,.08);
+    border:1px solid rgba(94,234,212,.22);
+    padding:7px 11px;border-radius:999px;
+  }
+  h1{font-size:clamp(27px,4.4vw,40px);line-height:1.18;margin:18px 0 10px;letter-spacing:-.02em;font-weight:700}
+  h1 em{
+    font-style:normal;
+    background:linear-gradient(96deg,var(--acc),var(--acc2));
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+  }
+  .sub{color:var(--dim);font-size:15px;margin:0;max-width:640px}
+
+  .verdict{
+    display:inline-flex;align-items:center;gap:9px;margin-top:20px;
+    padding:9px 15px 9px 12px;border-radius:11px;
+    font:600 13px/1.4 var(--mono);
+    border:1px solid var(--line);background:var(--card);color:var(--dim);
+    transition:.25s;
+  }
+  .verdict .dot{width:8px;height:8px;border-radius:50%;background:var(--dim-2);flex:none}
+  .verdict[data-level="1"]{color:#a7f3d0;border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.10)}
+  .verdict[data-level="1"] .dot{background:var(--ok);box-shadow:0 0 0 4px rgba(52,211,153,.15)}
+  .verdict[data-level="2"]{color:#fde68a;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.10)}
+  .verdict[data-level="2"] .dot{background:var(--warn);box-shadow:0 0 0 4px rgba(251,191,36,.15);animation:pulse 1.4s ease-in-out infinite}
+  .verdict[data-level="3"]{color:#fecaca;border-color:rgba(248,113,113,.35);background:rgba(248,113,113,.10)}
+  .verdict[data-level="3"] .dot{background:var(--bad);box-shadow:0 0 0 4px rgba(248,113,113,.15)}
+  @keyframes pulse{50%{opacity:.35}}
+
+  /* ---------- 布局 ---------- */
+  .grid{display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);gap:18px;margin-top:32px;align-items:start}
+  .col{display:flex;flex-direction:column;gap:18px;min-width:0}
+  .card{
+    background:linear-gradient(180deg,var(--card-2),var(--card));
+    border:1px solid var(--line);
+    border-radius:16px;
+    padding:22px;
+    backdrop-filter:blur(8px);
+  }
+  .card h2{
+    font-size:12px;letter-spacing:.1em;text-transform:uppercase;
+    color:var(--dim);margin:0 0 16px;font-weight:600;
+    display:flex;align-items:center;justify-content:space-between;gap:10px;
+  }
+
+  /* ---------- 播放器 ---------- */
+  .bars{display:flex;align-items:flex-end;justify-content:center;gap:4px;height:86px;margin:4px 0 20px}
+  .bars span{
+    width:4px;border-radius:2px;
+    background:linear-gradient(180deg,var(--acc),var(--acc2));
+    height:14%;opacity:.35;
+    transition:opacity .4s;
+    animation:bar 1s ease-in-out infinite alternate;
+    animation-delay:calc(var(--i) * -67ms);
+    animation-play-state:paused;
+  }
+  body.playing .bars span{animation-play-state:running;opacity:.95}
+  @keyframes bar{from{height:11%}to{height:88%}}
+
+  .meta{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:6px}
+  .meta .title{font-size:17px;font-weight:600;letter-spacing:-.01em}
+  .meta .sub2{font:500 12px/1.4 var(--mono);color:var(--dim-2)}
+
+  .seekrow{display:flex;align-items:center;gap:12px;margin:12px 0 18px}
+  .seekrow .t{font:500 12px/1 var(--mono);color:var(--dim);min-width:36px;text-align:center;font-variant-numeric:tabular-nums}
+
+  input[type=range]{
+    -webkit-appearance:none;appearance:none;
+    width:100%;height:6px;border-radius:99px;
+    background:rgba(255,255,255,.11);
+    outline:none;cursor:pointer;
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;appearance:none;
+    width:14px;height:14px;border-radius:50%;
+    background:var(--acc);border:none;
+    box-shadow:0 0 0 4px rgba(94,234,212,.16);
+    transition:transform .15s;
+  }
+  input[type=range]::-webkit-slider-thumb:active{transform:scale(1.18)}
+  input[type=range]::-moz-range-thumb{
+    width:14px;height:14px;border-radius:50%;background:var(--acc);border:none;
+  }
+  input[type=range]:disabled{opacity:.4;cursor:not-allowed}
+
+  .controls{display:flex;align-items:center;gap:11px;flex-wrap:wrap}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:7px;
+    height:40px;padding:0 16px;border-radius:11px;
+    background:rgba(255,255,255,.06);
+    border:1px solid var(--line);
+    color:var(--txt);font-size:13.5px;font-weight:500;font-family:inherit;
+    cursor:pointer;transition:.18s;
+    white-space:nowrap;
+  }
+  .btn:hover{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.18)}
+  .btn:active{transform:scale(.97)}
+  .btn.primary{
+    width:46px;height:46px;padding:0;border-radius:50%;
+    background:linear-gradient(140deg,var(--acc),#3dd6c0);
+    color:#06231f;border:none;
+    box-shadow:0 8px 22px -8px rgba(94,234,212,.7);
+  }
+  .btn.primary:hover{filter:brightness(1.06)}
+  .btn.primary svg{width:19px;height:19px}
+  .btn.ghost{background:transparent}
+  .btn[aria-pressed="true"]{border-color:rgba(251,191,36,.4);background:rgba(251,191,36,.13);color:#fde68a}
+  .btn.small{height:30px;padding:0 11px;font-size:12px;border-radius:8px}
+
+  .vol{display:flex;align-items:center;gap:9px;margin-left:auto;min-width:150px;flex:1;max-width:210px}
+  .vol span{font:500 11.5px/1 var(--mono);color:var(--dim-2);white-space:nowrap}
+  .vol input{flex:1}
+
+  /* 解锁提示条 */
+  .unlockbar{
+    display:none;align-items:center;gap:11px;
+    margin-top:18px;padding:13px 15px;border-radius:12px;
+    background:rgba(251,191,36,.10);
+    border:1px solid rgba(251,191,36,.32);
+    color:#fde68a;font-size:13.5px;
+    cursor:pointer;
+    animation:slideIn .35s ease both;
+  }
+  .unlockbar.show{display:flex}
+  .unlockbar b{font-weight:600}
+  .unlockbar .ic{font-size:16px;line-height:1}
+  @keyframes slideIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
+
+  /* ---------- 状态面板 ---------- */
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border-radius:12px;overflow:hidden;border:1px solid var(--line)}
+  .stat{background:#0b1018;padding:13px 14px;min-width:0}
+  .stat dt{font:500 10.5px/1.5 var(--mono);letter-spacing:.09em;text-transform:uppercase;color:var(--dim-2);margin:0 0 5px}
+  .stat dd{margin:0;font:600 14px/1.3 var(--mono);font-variant-numeric:tabular-nums;color:var(--txt);word-break:break-all}
+  .stat dd.g{color:var(--ok)}.stat dd.y{color:var(--warn)}.stat dd.r{color:var(--bad)}
+
+  /* ---------- 日志 ---------- */
+  .logbody{
+    font:400 12px/1.75 var(--mono);
+    max-height:212px;overflow:auto;
+    display:flex;flex-direction:column;gap:1px;
+    scrollbar-width:thin;
+  }
+  .logbody::-webkit-scrollbar{width:8px}
+  .logbody::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:9px}
+  .ln{display:flex;gap:10px;padding:3px 2px;border-bottom:1px solid rgba(255,255,255,.04)}
+  .ln .ts{color:var(--dim-2);flex:none}
+  .ln .msg{color:#c7d0de;min-width:0}
+  .ln.warn .msg{color:#fde68a}
+  .ln.ok .msg{color:#a7f3d0}
+  .ln.err .msg{color:#fecaca}
+  .ln.empty{color:var(--dim-2);justify-content:center;padding:22px 0}
+
+  /* ---------- 开关 ---------- */
+  .switches{display:flex;flex-direction:column;gap:2px}
+  .sw{
+    display:flex;align-items:center;gap:12px;
+    padding:11px 2px;cursor:pointer;border-bottom:1px solid rgba(255,255,255,.05);
+    font-size:13.5px;
+  }
+  .sw:last-of-type{border-bottom:none}
+  .sw input{position:absolute;opacity:0;pointer-events:none}
+  .sw .box{
+    width:38px;height:22px;border-radius:99px;flex:none;
+    background:rgba(255,255,255,.13);position:relative;transition:.2s;
+  }
+  .sw .box::after{
+    content:"";position:absolute;top:3px;left:3px;
+    width:16px;height:16px;border-radius:50%;background:#8b95a8;transition:.2s;
+  }
+  .sw input:checked + .box{background:rgba(94,234,212,.3)}
+  .sw input:checked + .box::after{left:19px;background:var(--acc)}
+  .sw .lbl{color:#cfd8e5}
+  .sw .hint{display:block;font:400 11.5px/1.5 var(--mono);color:var(--dim-2)}
+
+  /* ---------- 规则 ---------- */
+  .notes{margin-top:34px}
+  .notes h2{font-size:19px;margin:0 0 16px;letter-spacing:-.01em}
+  .rules{
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));
+    gap:12px;margin:0;padding:0;list-style:none;counter-reset:r;
+  }
+  .rules li{
+    counter-increment:r;
+    position:relative;padding:16px 18px 16px 50px;
+    background:var(--card);border:1px solid var(--line);border-radius:13px;
+    font-size:13.5px;color:#c2cbd9;line-height:1.65;
+  }
+  .rules li::before{
+    content:counter(r,decimal-leading-zero);
+    position:absolute;left:16px;top:15px;
+    font:700 12px/1.6 var(--mono);color:var(--acc);opacity:.85;
+  }
+  .rules li b{color:#eef3fb;font-weight:600}
+  code.inl{
+    font:500 .92em/1 var(--mono);
+    background:rgba(129,140,248,.14);color:#c7cdfb;
+    padding:2px 5px;border-radius:5px;
+  }
+
+  details{
+    margin-top:14px;background:var(--card);border:1px solid var(--line);
+    border-radius:13px;overflow:hidden;
+  }
+  summary{
+    padding:15px 18px;cursor:pointer;font-size:13.5px;font-weight:500;color:#cfd8e5;
+    list-style:none;display:flex;align-items:center;gap:9px;
+  }
+  summary::-webkit-details-marker{display:none}
+  summary::before{content:"▸";color:var(--acc);font-size:11px;transition:.2s}
+  details[open] summary::before{transform:rotate(90deg)}
+  pre{
+    margin:0;padding:2px 18px 18px;overflow:auto;
+    font:400 12px/1.85 var(--mono);color:#b9c4d4;
+  }
+  pre .c{color:var(--dim-2)}
+  pre .k{color:#a5b4fc}
+  pre .s{color:#86efac}
+  pre .f{color:var(--acc)}
+
+  footer{margin-top:38px;color:var(--dim-2);font:400 12px/1.7 var(--mono);text-align:center}
+
+  @media (max-width:820px){
+    .wrap{padding:30px 16px 56px}
+    .grid{grid-template-columns:1fr}
+    .card{padding:18px}
+    .vol{margin-left:0;max-width:none;flex-basis:100%;min-width:0}
+    .stats{grid-template-columns:1fr 1fr}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="tag">● autoplay playbook</div>
+    <h1>音频<em>自动播放</em>逻辑</h1>
+    <p class="sub">三级降级：有声起播 → 静音起播 → 首次手势解锁。下方实时显示命中了哪一层，方便直接判断某个环境卡在哪。</p>
+    <div class="verdict" id="verdict" data-level="0"><span class="dot"></span><span id="verdictText">正在尝试自动播放…</span></div>
+  </header>
+
+  <main class="grid">
+    <div class="col">
+
+      <!-- 播放器 -->
+      <section class="card">
+        <div class="bars" id="bars"></div>
+
+        <div class="meta">
+          <div class="title">ambient loop</div>
+          <div class="sub2" id="metaSub">16s · 循环 · 未开始</div>
+        </div>
+
+        <div class="seekrow">
+          <span class="t" id="tCur">0:00</span>
+          <input id="seek" type="range" min="0" max="16" step="0.05" value="0" aria-label="播放进度">
+          <span class="t" id="tDur">0:16</span>
+        </div>
+
+        <div class="controls">
+          <button class="btn primary" id="playBtn" aria-label="播放或暂停"></button>
+          <button class="btn" id="muteBtn" aria-pressed="false">静音</button>
+          <button class="btn ghost" id="sfxBtn">测试音效</button>
+          <div class="vol">
+            <span>VOL</span>
+            <input id="vol" type="range" min="0" max="100" value="65" aria-label="音量">
+            <span id="volVal">0.65</span>
+          </div>
+        </div>
+
+        <div class="unlockbar" id="unlockBar">
+          <span class="ic">🔒</span>
+          <span><b>浏览器拦截了自动播放</b> —— 点击页面任意位置（或点这里）开启声音</span>
+        </div>
+      </section>
+
+      <!-- 日志 -->
+      <section class="card">
+        <h2>事件日志 <button class="btn small ghost" id="clearLog" type="button">清空</button></h2>
+        <div class="logbody" id="log"><div class="ln empty">等待事件…</div></div>
+      </section>
+
+    </div>
+
+    <div class="col">
+
+      <!-- 状态 -->
+      <section class="card">
+        <h2>运行状态</h2>
+        <dl class="stats" id="stats">
+          <div class="stat"><dt>层级</dt><dd id="sLevel">—</dd></div>
+          <div class="stat"><dt>状态</dt><dd id="sState">idle</dd></div>
+          <div class="stat"><dt>paused</dt><dd id="sPaused">true</dd></div>
+          <div class="stat"><dt>muted</dt><dd id="sMuted">false</dd></div>
+          <div class="stat"><dt>volume</dt><dd id="sVolume">0.00</dd></div>
+          <div class="stat"><dt>readyState</dt><dd id="sReady">0</dd></div>
+          <div class="stat"><dt>currentTime</dt><dd id="sTime">0.00</dd></div>
+          <div class="stat"><dt>手势解锁</dt><dd id="sUnlock">未发生</dd></div>
+        </dl>
+      </section>
+
+      <!-- 开关 -->
+      <section class="card">
+        <h2>策略开关</h2>
+        <div class="switches">
+          <label class="sw">
+            <input type="checkbox" id="optMuteFallback" checked>
+            <span class="box"></span>
+            <span class="lbl">静音兜底起播
+              <span class="hint">有声被拒时自动降级为静音播放</span>
+            </span>
+          </label>
+          <label class="sw">
+            <input type="checkbox" id="optPauseHidden" checked>
+            <span class="box"></span>
+            <span class="lbl">切到后台自动暂停
+              <span class="hint">回前台时尝试恢复，失败静默忽略</span>
+            </span>
+          </label>
+          <label class="sw">
+            <input type="checkbox" id="optFadeIn" checked>
+            <span class="box"></span>
+            <span class="lbl">音量淡入 900ms
+              <span class="hint">避免突然满音量惊吓用户</span>
+            </span>
+          </label>
+        </div>
+        <button class="btn" id="retest" style="width:100%;margin-top:16px" type="button">重新测试自动播放</button>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- 规则 -->
+  <section class="notes">
+    <h2>落地时最容易踩的 6 个坑</h2>
+    <ol class="rules">
+      <li><b>有声自动播放必须有用户手势。</b>Chrome / Safari / Firefox 都是这个规则，除非站点媒体参与度（MEI）足够高或已被加入允许列表——这两点没法靠代码控制。</li>
+      <li><b>静音可以自动播放，但不完全可靠。</b>Safari 对 <code class="inl">&lt;audio muted&gt;</code> 的宽松程度远不如 <code class="inl">&lt;video muted&gt;</code>，iOS 上大概率仍被拒，所以静音只是可选的第二层，必须保留手势兜底。</li>
+      <li><b>手势必须真实。</b>在事件回调里 <b>同步</b> 调 <code class="inl">play()</code> 才算数，套一层 <code class="inl">setTimeout</code> 或用 <code class="inl">await</code> 等过异步就丢失手势标记了。</li>
+      <li><b><code class="inl">play()</code> 要 catch。</b>它返回 Promise，被拒时抛 <code class="inl">NotAllowedError</code> / <code class="inl">NotSupportedError</code>，不 catch 会在控制台留红字且拿不到降级时机。</li>
+      <li><b>iOS 的 <code class="inl">volume</code> 是只读的。</b>赋值后再读回来仍是 1，淡入和小音量都得靠 <code class="inl">GainNode</code>，或者干脆把音频本身的电平做小。</li>
+      <li><b>iframe 与内置浏览器。</b>嵌在 iframe 里必须给 <code class="inl">allow="autoplay"</code>；微信/QQ 内置浏览器建议再监听 <code class="inl">WeixinJSBridgeReady</code>，并在低电量模式下放弃自动播放。</li>
+    </ol>
+
+    <details>
+      <summary>核心实现（本页实际跑的代码，已简化）</summary>
+<pre><code><span class="c">// 三级降级：有声 → 静音 → 手势解锁</span>
+<span class="k">async</span> <span class="f">start</span>() {
+  <span class="c">// 从 0 音量起步，成功后再淡入，避免突然巨响</span>
+  <span class="k">if</span> (canSetVolume()) el.volume = 0;
+
+  <span class="k">try</span> {
+    <span class="k">await</span> el.<span class="f">play</span>();          <span class="c">// L1：有声起播</span>
+    <span class="k">return</span> <span class="f">settle</span>(<span class="s">'audible'</span>);
+  } <span class="k">catch</span> (e) {
+    <span class="f">log</span>(<span class="s">'L1 被拒：'</span> + e.name);   <span class="c">// NotAllowedError</span>
+  }
+
+  <span class="k">if</span> (!muteFallback) <span class="k">return</span> <span class="f">settle</span>(<span class="s">'blocked'</span>);
+
+  el.muted = <span class="k">true</span>;                 <span class="c">// L2：静音起播</span>
+  <span class="k">try</span> {
+    <span class="k">await</span> el.<span class="f">play</span>();
+    <span class="f">armGesture</span>();                <span class="c">// 静音放着，等手势解锁</span>
+    <span class="k">return</span> <span class="f">settle</span>(<span class="s">'muted'</span>);
+  } <span class="k">catch</span> (e) {
+    <span class="f">armGesture</span>();                <span class="c">// L3：完全等手势</span>
+    <span class="k">return</span> <span class="f">settle</span>(<span class="s">'blocked'</span>);
+  }
+}
+
+<span class="c">// 首次真实手势：解锁声音（capture 阶段，passive）</span>
+<span class="k">async function</span> <span class="f">onFirstGesture</span>() {
+  el.muted = <span class="k">false</span>;
+  <span class="k">if</span> (canSetVolume()) el.volume = 0;
+  <span class="k">try</span> {
+    <span class="k">await</span> el.<span class="f">play</span>();              <span class="c">// 手势内调用，必然放行</span>
+    <span class="f">fadeTo</span>(targetVolume, 900);    <span class="c">// easeOutCubic 淡入</span>
+    disarmGesture();              <span class="c">// 成功一次就解绑</span>
+  } <span class="k">catch</span> (e) {
+    <span class="f">log</span>(<span class="s">'解锁失败：'</span> + e.name);
+  }
+}
+
+[<span class="s">'pointerdown'</span>, <span class="s">'touchstart'</span>, <span class="s">'keydown'</span>, <span class="s">'click'</span>]
+  .forEach(t =&gt; window.<span class="f">addEventListener</span>(t, onFirstGesture, { capture: <span class="k">true</span>, passive: <span class="k">true</span> }));</code></pre>
+    </details>
+  </section>
+
+  <footer>键盘操作：<span style="color:#8b95a8">Space</span> 播放/暂停 · <span style="color:#8b95a8">M</span> 静音 · <span style="color:#8b95a8">← →</span> 快进 5 秒</footer>
+</div>
+
+<!-- 音频资源：相对路径，与 html 同目录的 assets/ 下 -->
+<audio id="bgm" src="assets/bgm.mp3" loop preload="auto"></audio>
+<audio id="sfx" src="assets/click.mp3" preload="auto"></audio>
+
+<script>
+(function () {
+  'use strict';
+
+  var bgm = document.getElementById('bgm');
+  var sfx = document.getElementById('sfx');
+
+  var $ = function (id) { return document.getElementById(id); };
+  var logEl = $('log'), barsEl = $('bars'), verdict = $('verdict'), verdictText = $('verdictText');
+
+  /* ============ 波形条 ============ */
+  for (var i = 0; i < 28; i++) {
+    var s = document.createElement('span');
+    s.style.setProperty('--i', i);
+    barsEl.appendChild(s);
+  }
+
+  /* ============ 日志 ============ */
+  var logCount = 0;
+  function stamp() {
+    var d = new Date();
+    var p = function (n, w) { return String(n).padStart(w || 2, '0'); };
+    return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3);
+  }
+  function log(msg, type) {
+    if (logCount === 0) logEl.innerHTML = '';
+    var line = document.createElement('div');
+    line.className = 'ln' + (type ? ' ' + type : '');
+    line.innerHTML = '<span class="ts">' + stamp() + '</span><span class="msg"></span>';
+    line.querySelector('.msg').textContent = msg;
+    logEl.insertBefore(line, logEl.firstChild);
+    while (logEl.children.length > 60) logEl.removeChild(logEl.lastChild);
+    logCount++;
+  }
+
+  /* ============ 音量能力探测（iOS 的 volume 只读） ============ */
+  var _volOK;
+  function canSetVolume() {
+    if (_volOK !== undefined) return _volOK;
+    var keep = bgm.volume;
+    bgm.volume = 0.5;
+    _volOK = Math.abs(bgm.volume - 0.5) < 0.01;
+    bgm.volume = keep;
+    return _volOK;
+  }
+
+  /* ============ 自动播放控制器 ============ */
+  function AutoAudio(el, opts) {
+    opts = opts || {};
+    this.el = el;
+    this.targetVolume = opts.volume != null ? opts.volume : 0.65;
+    this.fadeMs = opts.fadeMs != null ? opts.fadeMs : 900;
+    this.muteFallback = opts.muteFallback !== false;
+    this.onChange = opts.onChange || function () {};
+
+    this.level = 0;               // 0 未尝试 / 1 有声 / 2 静音待解锁 / 3 被拦截
+    this.state = 'idle';          // idle | playing | muted | blocked | paused
+    this.unlocked = false;
+    this._raf = 0;
+    this._armed = false;
+    this._gestureHandler = this._onGesture.bind(this);
+  }
+
+  AutoAudio.prototype._emit = function () { this.onChange(this); };
+
+  AutoAudio.prototype.start = function () {
+    var self = this;
+    self.el.muted = false;
+
+    if (canSetVolume()) self.el.volume = 0;
+    else { self.el.volume = self.targetVolume; log('当前环境 volume 只读（iOS），跳过硬编码音量', 'warn'); }
+
+    log('L1 ▸ 尝试有声自动播放 play()');
+
+    return self.el.play().then(function () {
+      self.level = 1;
+      self.state = 'playing';
+      log('L1 ✓ 有声自动播放成功', 'ok');
+      self.fadeTo(self.targetVolume);
+      self._emit();
+      return 'audible';
+    }).catch(function (err) {
+      log('L1 ✗ ' + (err && err.name) + '：' + (err && err.message), 'err');
+      return self._fallback();
+    });
+  };
+
+  AutoAudio.prototype._fallback = function () {
+    var self = this;
+    if (!self.muteFallback) {
+      self.level = 3;
+      self.state = 'blocked';
+      log('静音兜底已关闭 → L3，等待用户手势', 'warn');
+      self._arm();
+      self._emit();
+      return Promise.resolve('blocked');
+    }
+
+    log('L2 ▸ 降级为静音起播（muted = true）');
+    self.el.muted = true;
+
+    return self.el.play().then(function () {
+      self.level = 2;
+      self.state = 'muted';
+      log('L2 ✓ 静音起播成功，已挂起手势解锁', 'ok');
+      self._arm();
+      self._emit();
+      return 'muted';
+    }).catch(function (err) {
+      self.level = 3;
+      self.state = 'blocked';
+      log('L2 ✗ ' + (err && err.name) + ' → L3，等待用户手势', 'warn');
+      self._arm();
+      self._emit();
+      return 'blocked';
+    });
+  };
+
+  AutoAudio.prototype._arm = function () {
+    if (this._armed) return;
+    this._armed = true;
+    var opts = { capture: true, passive: true };
+    ['pointerdown', 'touchstart', 'keydown', 'click'].forEach(function (t) {
+      window.addEventListener(t, this._gestureHandler, opts);
+    }, this);
+    log('已挂载首次手势监听（capture / passive）');
+  };
+
+  AutoAudio.prototype._disarm = function () {
+    if (!this._armed) return;
+    this._armed = false;
+    var opts = { capture: true };
+    ['pointerdown', 'touchstart', 'keydown', 'click'].forEach(function (t) {
+      window.removeEventListener(t, this._gestureHandler, opts);
+    }, this);
+    log('手势监听已解绑');
+  };
+
+  AutoAudio.prototype._onGesture = function () {
+    var self = this;
+    self.unlock();
+  };
+
+  AutoAudio.prototype.unlock = function () {
+    var self = this;
+    if (self.state === 'playing' && !self.el.muted) { self._disarm(); return Promise.resolve(true); }
+
+    log('检测到真实手势 ▸ 解锁声音');
+    self.el.muted = false;
+    if (canSetVolume()) self.el.volume = 0;
+
+    return self.el.play().then(function () {
+      self.unlocked = true;
+      self.level = 1;
+      self.state = 'playing';
+      log('解锁 ✓ 声音已开启，开始淡入', 'ok');
+      self.fadeTo(self.targetVolume);
+      self._disarm();
+      self._emit();
+      return true;
+    }).catch(function (err) {
+      log('解锁 ✗ ' + (err && err.name), 'err');
+      self._emit();
+      return false;
+    });
+  };
+
+  AutoAudio.prototype.fadeTo = function (to, ms) {
+    var self = this, el = self.el;
+    cancelAnimationFrame(self._raf);
+    to = Math.max(0, Math.min(1, to));
+
+    if (!canSetVolume() || $('optFadeIn').checked === false) {
+      if (canSetVolume()) el.volume = to;
+      self._emit();
+      return;
+    }
+
+    ms = ms || self.fadeMs;
+    var from = el.volume, t0 = performance.now();
+
+    function step(now) {
+      var p = Math.min(1, (now - t0) / ms);
+      var eased = 1 - Math.pow(1 - p, 3);          // easeOutCubic
+      el.volume = Math.max(0, Math.min(1, from + (to - from) * eased));
+      self._emit();
+      if (p < 1) self._raf = requestAnimationFrame(step);
+      else el.volume = to;
+    }
+    self._raf = requestAnimationFrame(step);
+  };
+
+  AutoAudio.prototype.pause = function () {
+    this.el.pause();
+    this.state = this.level === 2 ? 'muted' : 'paused';
+    this._emit();
+  };
+
+  AutoAudio.prototype.destroy = function () {
+    cancelAnimationFrame(this._raf);
+    this._disarm();
+  };
+
+  var player = new AutoAudio(bgm, {
+    volume: 0.65,
+    onChange: render
+  });
+
+  /* ============ 渲染 ============ */
+  var LEVEL_TEXT = {
+    0: '正在检测…',
+    1: 'L1 · 有声自动播放成功',
+    2: 'L2 · 静音起播中，等待手势解锁',
+    3: 'L3 · 被浏览器拦截，等待用户手势'
+  };
+
+  function fmt(t) {
+    if (!isFinite(t)) return '0:00';
+    var m = Math.floor(t / 60), s = Math.floor(t % 60);
+    return m + ':' + String(s).padStart(2, '0');
+  }
+
+  function setClass(el, name) {
+    el.className = name;
+  }
+
+  function render() {
+    var p = player;
+
+    document.body.classList.toggle('playing', !bgm.paused);
+
+    /* verdict */
+    verdict.dataset.level = String(p.level);
+    verdictText.textContent = LEVEL_TEXT[p.level] || '—';
+
+    /* 播放按钮图标 */
+    playBtn.innerHTML = bgm.paused
+      ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
+
+    /* 静音按钮 */
+    var mutedNow = bgm.muted || bgm.volume === 0;
+    muteBtn.textContent = bgm.paused ? '开启声音' : (mutedNow ? '取消静音' : '静音');
+    muteBtn.setAttribute('aria-pressed', (mutedNow && !bgm.paused) ? 'true' : 'false');
+
+    /* 进度 */
+    if (!seeking) {
+      seek.max = isFinite(bgm.duration) ? bgm.duration : 16;
+      seek.value = bgm.currentTime;
+    }
+    tCur.textContent = fmt(bgm.currentTime);
+    tDur.textContent = fmt(isFinite(bgm.duration) ? bgm.duration : 16);
+
+    /* 音量 */
+    volVal.textContent = bgm.muted ? 'muted' : bgm.volume.toFixed(2);
+    if (document.activeElement !== vol) vol.value = Math.round(bgm.volume * 100);
+
+    /* 状态表 */
+    sLevel.textContent = p.level === 0 ? '—' : 'L' + p.level;
+    setClass(sLevel, p.level === 1 ? 'g' : p.level === 2 ? 'y' : p.level === 3 ? 'r' : '');
+    sState.textContent = p.state;
+    setClass(sState, p.state === 'playing' ? 'g' : p.state === 'muted' ? 'y' : p.state === 'blocked' ? 'r' : '');
+    sPaused.textContent = String(bgm.paused);
+    setClass(sPaused, bgm.paused ? 'r' : 'g');
+    sMuted.textContent = String(bgm.muted);
+    setClass(sMuted, bgm.muted ? 'y' : '');
+    sVolume.textContent = canSetVolume() ? bgm.volume.toFixed(2) : '只读';
+    sReady.textContent = String(bgm.readyState);
+    sTime.textContent = bgm.currentTime.toFixed(2);
+    sUnlock.textContent = p.unlocked ? '已解锁' : '未发生';
+    setClass(sUnlock, p.unlocked ? 'g' : '');
+
+    /* meta */
+    metaSub.textContent = '16s · 循环 · ' + (
+      p.state === 'playing' ? '有声播放中' :
+      p.state === 'muted' ? '静音播放中' :
+      p.state === 'blocked' ? '已暂停（被拦截）' :
+      bgm.paused ? '已暂停' : '播放中'
+    );
+
+    /* 解锁条 */
+    unlockBar.classList.toggle('show', p.state === 'muted' || p.state === 'blocked');
+  }
+
+  /* ============ DOM 引用 ============ */
+  var playBtn = $('playBtn'), muteBtn = $('muteBtn'), seek = $('seek'), vol = $('vol');
+  var volVal = $('volVal'), tCur = $('tCur'), tDur = $('tDur'), metaSub = $('metaSub');
+  var unlockBar = $('unlockBar');
+  var sLevel = $('sLevel'), sState = $('sState'), sPaused = $('sPaused'), sMuted = $('sMuted');
+  var sVolume = $('sVolume'), sReady = $('sReady'), sTime = $('sTime'), sUnlock = $('sUnlock');
+
+  /* ============ 交互 ============ */
+  var seeking = false;
+
+  playBtn.addEventListener('click', function () {
+    if (bgm.paused) {
+      if (player.level === 2 || player.level === 3) player.unlock();
+      else bgm.play().catch(function (e) { log('play 被拒：' + e.name, 'err'); });
+    } else {
+      player.pause();
+      log('用户暂停');
+    }
+  });
+
+  muteBtn.addEventListener('click', function () {
+    // 还没播起来时，这个按钮等同于"用手势解锁声音"
+    if (bgm.paused) { player.unlock(); return; }
+    var next = !bgm.muted;
+    bgm.muted = next;
+    log(next ? '用户静音' : '用户取消静音', next ? 'warn' : 'ok');
+    render();
+  });
+
+  vol.addEventListener('input', function () {
+    var v = Number(vol.value) / 100;
+    bgm.muted = false;
+    if (canSetVolume()) {
+      cancelAnimationFrame(player._raf);
+      bgm.volume = v;
+    }
+    volVal.textContent = v.toFixed(2);
+    render();
+  });
+
+  seek.addEventListener('pointerdown', function () { seeking = true; });
+  seek.addEventListener('input', function () {
+    tCur.textContent = fmt(Number(seek.value));
+  });
+  seek.addEventListener('change', function () {
+    bgm.currentTime = Number(seek.value);
+    seeking = false;
+    log('跳转到 ' + fmt(bgm.currentTime));
+  });
+  ['pointerup', 'pointercancel'].forEach(function (t) {
+    seek.addEventListener(t, function () { seeking = false; });
+  });
+
+  $('sfxBtn').addEventListener('click', function () {
+    // 手势内同步播放，任何环境都放行——可用来验证"手势内 play 一定成功"
+    log('手势内 vo play() 音效');
+    sfx.currentTime = 0;
+    sfx.play().catch(function (e) { log('音效失败：' + e.name, 'err'); });
+  });
+
+  unlockBar.addEventListener('click', function () { player.unlock(); });
+
+  $('retest').addEventListener('click', function () {
+    player.destroy();
+    bgm.pause();
+    bgm.currentTime = 0;
+    bgm.muted = false;
+    player.level = 0;
+    player.state = 'idle';
+    player.unlocked = false;
+    log('— 重新测试 —');
+    render();
+    player.start();
+  });
+
+  $('clearLog').addEventListener('click', function () {
+    logEl.innerHTML = '<div class="ln empty">日志已清空</div>';
+    logCount = 0;
+  });
+
+  $('optMuteFallback').addEventListener('change', function (e) {
+    player.muteFallback = e.target.checked;
+    log('静音兜底：' + (e.target.checked ? '开' : '关'));
+  });
+
+  /* 切后台暂停 */
+  document.addEventListener('visibilitychange', function () {
+    if (!$('optPauseHidden').checked) return;
+    if (document.hidden) {
+      if (!bgm.paused) { bgm.pause(); log('页面隐藏 ▸ 自动暂停'); }
+    } else {
+      if (player.state === 'playing' || player.state === 'muted') {
+        bgm.play().then(function () { log('回到前台 ▸ 尝试恢复播放'); })
+          .catch(function () { log('回前台恢复失败（静默忽略）', 'warn'); });
+      }
+    }
+  });
+
+  /* 音频事件 */
+  bgm.addEventListener('loadedmetadata', function () {
+    log('loadedmetadata · duration=' + bgm.duration.toFixed(2) + 's');
+    seek.max = bgm.duration;
+    render();
+  });
+  bgm.addEventListener('playing', function () { log('事件 playing'); render(); });
+  bgm.addEventListener('pause', function () { log('事件 pause'); render(); });
+  bgm.addEventListener('volumechange', render);
+  bgm.addEventListener('timeupdate', render);
+  bgm.addEventListener('error', function () {
+    log('音频加载失败：确认 assets/bgm.mp3 存在且路径正确', 'err');
+  });
+
+  /* 键盘 */
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      playBtn.click();
+    } else if (e.key === 'm' || e.key === 'M') {
+      muteBtn.click();
+    } else if (e.key === 'ArrowRight') {
+      bgm.currentTime = Math.min(bgm.duration || 16, bgm.currentTime + 5);
+    } else if (e.key === 'ArrowLeft') {
+      bgm.currentTime = Math.max(0, bgm.currentTime - 5);
+    }
+  });
+
+  /* ============ 启动 ============ */
+  render();
+  log('UA: ' + navigator.userAgent.slice(0, 96));
+
+  if (bgm.readyState >= 1) {
+    player.start();
+  } else {
+    bgm.addEventListener('loadedmetadata', function once() {
+      bgm.removeEventListener('loadedmetadata', once);
+      player.start();
+    });
+    // 2.5s 内没拿到元数据也照样尝试，避免永远不触发
+    setTimeout(function () { if (player.level === 0) player.start(); }, 2500);
+  }
+
+  window.__autoAudio = player; // 方便在控制台调试：__autoAudio.unlock()
+})();
+</script>
+</body>
+</html>

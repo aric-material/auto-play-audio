@@ -1,0 +1,8 @@
+{
+  "name": "auto-play-audio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Audio auto play.",
+  "license": "MIT"
+}
